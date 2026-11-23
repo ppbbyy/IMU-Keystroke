@@ -73,6 +73,12 @@ class WordTrack:
     closure: np.ndarray         # (3,) 보정 전 닫힘 오차 [mm] (F 복귀를 못 찾으면 NaN)
     seg_T: np.ndarray           # (n+1,) 구간 길이 [s] (마지막 = 복귀 구간, 없으면 NaN)
     z_ref: float = 0.0
+    tail: float = float("nan")  # 마지막 타격 → F 복귀 정지 시간 [s] (끝 자음 뒤 모음 수의 단서)
+
+    @property
+    def ikt(self) -> np.ndarray:
+        """타격 간 간격 [s] (n-1,). 모음이 많이 낀 구간일수록 길다."""
+        return np.diff(self.t_strike)
 
     @property
     def n(self) -> int:
@@ -223,7 +229,7 @@ def track_trial(t, acc, gyr, ips, cue_s, ref_axis, p: TrackParams):
         d.append(B @ dd * 1000)
         T.append(t[e] - t[s])
     return {"d": np.array(d), "T": np.array(T), "has_ret": i_set is not None, "onset_src": src,
-            "t_strike": t[np.asarray(ips)], "t_bounds": t[np.asarray(bounds)]}
+            "t_strike": t[np.asarray(ips)], "t_bounds": t[np.asarray(bounds)], "tail": float(tail)}
 
 
 def _finish(raw, x, truth, p: TrackParams, q: float) -> WordTrack:
@@ -243,7 +249,8 @@ def _finish(raw, x, truth, p: TrackParams, q: float) -> WordTrack:
         var, var_rel = q * S[:n], q * W[:n]
     fl = p.sigma_floor_mm ** 2
     return WordTrack(int(x.trial_id), x.phase, str(x.target), truth, raw["t_strike"], P, D, P_raw,
-                     np.sqrt(var + fl), np.sqrt(var_rel + fl), closure, np.r_[T, [np.nan] * (n + 1 - len(T))], zr)
+                     np.sqrt(var + fl), np.sqrt(var_rel + fl), closure, np.r_[T, [np.nan] * (n + 1 - len(T))], zr,
+                     float(raw.get("tail", np.nan)))
 
 
 def track_session(sd, strikes: dict, phase: str = "continuous", p: TrackParams | None = None,

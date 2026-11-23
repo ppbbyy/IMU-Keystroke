@@ -30,6 +30,8 @@ class Infer3DConfig:
     gamma: float = 0.5              # 자음 트라이그램(사전) 가중 — 사전 없이 낸 자음 후보에 쓰임
     lam: float = 0.5                # 단어 빈도 가중
     top_words: int = 10
+    freq_within: bool = True        # 빈도를 같은 자음열 그룹 안에서만 (decode.Lexicon.rank_words)
+    timing: bool = True             # 타이핑 리듬(타격 간격·복귀 시간)으로 같은 자음열 단어 가르기 (decode.Rhythm)
     track: TrackParams = field(default_factory=TrackParams)
     scorer: Scorer3D = field(default_factory=Scorer3D)
 
@@ -92,12 +94,16 @@ def infer_session(sd, lexicon=None, lm=None, prior=None, cfg: Infer3DConfig | No
         al = fit_from_taps(taps or [], flips=cfg.flips)
     else:
         al = Alignment()
+    from .decode import Rhythm
+    rhythm = Rhythm.from_tracks(tracks) if cfg.timing else None
     out = []
     for tr in tracks:
         if not np.isfinite(tr.P).all():
             continue
         obs = sc.observe(tr, al)
         M = chain_marginals(obs, lm, cfg.gamma)
-        words = lexicon.rank_words(sc, obs, cfg.lam)[:cfg.top_words] if lexicon is not None else []
+        words = (lexicon.rank_words(sc, obs, cfg.lam, freq_within=cfg.freq_within,
+                                    rhythm=rhythm, ikt=(tr.ikt if tr.n > 1 else None), tail=tr.tail)[:cfg.top_words]
+                 if lexicon is not None else [])
         out.append(WordResult(tr, sc.candidates(tr, al), M, words, "".join(KEYS[i] for i in M.argmax(1))))
     return Result3D(al, gyro, info, out)

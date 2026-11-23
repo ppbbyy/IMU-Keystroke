@@ -95,6 +95,8 @@ def main():
     ap.add_argument("--csv")
     ap.add_argument("--no-truth", action="store_true")
     ap.add_argument("--drop-truth", action="store_true")
+    ap.add_argument("--global-freq", action="store_true", help="빈도를 자음열 그룹 간에도 적용(기존 방식). 기본은 그룹 내부만")
+    ap.add_argument("--no-timing", action="store_true", help="타이핑 리듬(간격·복귀시간)으로 같은 자음열 단어 가르기 끄기")
     ap.add_argument("--quiet", action="store_true")
     a = ap.parse_args()
 
@@ -124,7 +126,8 @@ def main():
         gyro, tp = "default", TrackParams(gyro_sign=np.array(prof["gyro_sign"], float))
     kb = keyboard_from_profile(prof, a.pitch) if (prof and a.use_centers) else Keyboard3D(pitch_mm=a.pitch)
     sc = Scorer3D(kb)
-    cfg = Infer3DConfig(strikes="imu+refine", top_words=a.k, scorer=sc, flips=flips, gyro_sign=gyro, track=tp)
+    cfg = Infer3DConfig(strikes="imu+refine", top_words=a.k, scorer=sc, flips=flips, gyro_sign=gyro, track=tp,
+                        freq_within=not a.global_freq, timing=not a.no_timing)
     ok = lambda t: plausible_word(t, a.pitch)  # noqa: E731
     res = infer_session(v, lex, lm, prior, cfg, align_filter=ok)
     n_all = len(res.words)

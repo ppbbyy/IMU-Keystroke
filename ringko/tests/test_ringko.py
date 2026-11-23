@@ -534,6 +534,43 @@ def test_load_wordlist():
     assert "배민" in {w for lst in lex.by_len[len(to_consonant_keys("배민"))].values() for w, _ in lst}
 
 
+def test_freq_within_group():
+    """자음열 그룹 내부에서만 빈도 적용: 흔한 단어가 '다른 자음열'의 기하적 정답을 누르지 않는다."""
+    from ringko.consonant3d import Alignment, Scorer3D
+    from ringko.decode import Lexicon
+    sc, al = Scorer3D(), Alignment(0.0, 1.0, 1.0, np.radians(8))
+    obs = sc.observe(_tracks_from_layout(["가나"], np.eye(2), noise=0.5, seed=1)[0], al)   # 자음열 ㄱㄴ
+    lex = Lexicon([("가나", 1.0), ("바마", 1.0e6)])                       # 바마=ㅂㅁ(먼 자음열), 빈도 100만배
+    within = [w for _, w in lex.rank_words(sc, obs, lam=0.5, freq_within=True)]
+    glob = [w for _, w in lex.rank_words(sc, obs, lam=3.0, freq_within=False)]
+    assert within[0] == "가나"                                           # 기하 점수로 다른 그룹을 이긴다
+    assert glob[0] == "바마"                                             # 전역 빈도면 흔한 쪽이 이김(기존 편향)
+    # 같은 그룹 안에서는 여전히 빈도가 순서를 정한다
+    lex2 = Lexicon([("가나", 1.0), ("기니", 50.0)])                      # 둘 다 ㄱㄴ
+    r = [w for _, w in lex2.rank_words(sc, obs, lam=0.5, freq_within=True)]
+    assert r == ["기니", "가나"]
+
+
+def test_timing_rhythm():
+    """타이핑 리듬(라벨 없음): 간격은 사이 모음 수를, 복귀시간(tail)은 끝 모음 수를 읽는다 → 눈/누나를 가른다."""
+    from ringko.consonant3d import Alignment, Scorer3D
+    from ringko.decode import Lexicon, Rhythm, right_counts, tail_right
+    assert right_counts("눈") == [0, 1] and tail_right("눈") == 0        # 받침
+    assert right_counts("누나") == [0, 1] and tail_right("누나") == 1     # 끝 모음 → ikt 같고 tail만 다름
+    assert right_counts("학교") == [0, 1, 0]                             # ㄱ(받침)→ㄱ(초성) = 0 모음
+    sc, al = Scorer3D(), Alignment(0.0, 1.0, 1.0, np.radians(8))
+    obs = sc.observe(_tracks_from_layout(["눈"], np.eye(2), noise=0.5, seed=3)[0], al)   # ㄴㄴ 위치
+    R = Rhythm(0.5)
+    lex = Lexicon([("눈", 50.0), ("누나", 50.0)])                        # 빈도 같을 때 tail이 단독으로 가른다
+    assert lex.rank_words(sc, obs, 0.5, rhythm=R, ikt=np.array([0.55]), tail=0.55)[0][1] == "눈"
+    assert lex.rank_words(sc, obs, 0.5, rhythm=R, ikt=np.array([0.55]), tail=0.85)[0][1] == "누나"
+    # 타이밍 정보가 없으면(둘 다 None) 빈도만 — 둘이 같으니 순서는 사전 순서 유지(가르지 못함)
+    base = lex.rank_words(sc, obs, 0.5)
+    assert {w for _, w in base} == {"눈", "누나"}
+    # ikt: 사이 모음 수가 맞는 쪽을 선호 (scale=0.5 → 0모음≈0.36s, 1모음≈0.5s)
+    assert Rhythm(0.5).loglik([0, 0], 0, np.array([0.36]), None) > Rhythm(0.5).loglik([0, 1], 0, np.array([0.36]), None)
+
+
 def test_unwrap_and_gaps():
     u = Unwrapper()
     out = [u(t) for t in [(1 << 32) - 10, (1 << 32) - 2, 5, 100]]

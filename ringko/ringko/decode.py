@@ -102,6 +102,57 @@ def load_wordlist(path) -> list[str]:
     return words_from_text(text)
 
 
+def right_counts(word: str) -> list[int]:
+    """단어의 자음 타격마다 직전 자음과의 사이 오른손(모음) 키 수. 첫 자음은 0. 한국 -> [0,1,0,1]."""
+    from .hangul import to_keys
+    ks = to_keys(word)
+    cp = [i for i, c in enumerate(ks) if c in KI]
+    return [0] + [b - a - 1 for a, b in zip(cp, cp[1:])]
+
+
+def tail_right(word: str) -> int:
+    """단어의 마지막 자음 뒤 오른손(모음) 키 수. 눈 -> 0(받침), 누나 -> 1(끝 모음)."""
+    from .hangul import to_keys
+    ks = to_keys(word)
+    cp = [i for i, c in enumerate(ks) if c in KI]
+    return len(ks) - 1 - cp[-1] if cp else 0
+
+
+class Rhythm:
+    """타이핑 리듬 모델 — 라벨 없음. 왼손만 감지하므로 '자음 사이에 오른손(모음) 키가 몇 개 끼었나'를 간격으로 읽는다.
+      타격 간격 ikt_k ≈ scale · ratio[사이 모음 수]   (scale = 세션 ikt 중앙값, 모음 1개 간격 기준)
+      복귀 시간 tail  ≈ scale · (tail_a + tail_b · 끝 모음 수)
+    자음열이 같아도 받침 위치가 다른 단어(ikt 구조가 다른)와, 눈/누나(tail이 다른)를 가른다.
+    ratio/tail 계수는 S01~S03 실측으로 고정(모음 0/1/2개 간격 ≈ 0.72 / 1.0 / 1.6 · scale). 기기·사람이 달라도
+    scale 하나만 그 세션에서 다시 잡으면 되므로 재학습이 아니다."""
+    RATIO = {0: 0.72, 1: 1.0, 2: 1.6, 3: 2.2}
+    sd_ratio = 0.35          # ikt 상대 표준편차
+    tail_a, tail_b = 1.2, 0.25
+    sd_tail = 0.6
+
+    def __init__(self, scale: float = 0.5):
+        self.scale = float(scale)
+
+    @staticmethod
+    def from_tracks(tracks) -> "Rhythm":
+        ik = [d for t in tracks if t.n > 1 for d in np.diff(t.t_strike)]
+        return Rhythm(float(np.median(ik)) if ik else 0.5)
+
+    def _r(self, v):
+        return self.RATIO.get(min(int(v), 3), self.RATIO[3])
+
+    def loglik(self, nv: list[int], nvt: int, ikt, tail, w_ikt: float = 1.0, w_tail: float = 0.5) -> float:
+        s = 0.0
+        if ikt is not None and len(ikt) == len(nv) - 1:
+            pred = self.scale * np.array([self._r(v) for v in nv[1:]])
+            sig = max(self.scale * self.sd_ratio, 0.08)
+            s += -w_ikt * (((np.asarray(ikt) - pred) / sig) ** 2).sum() / 2
+        if tail is not None and np.isfinite(tail):
+            pred = self.scale * (self.tail_a + self.tail_b * min(nvt, 2))
+            s += -w_tail * ((tail - pred) / (self.scale * self.sd_tail)) ** 2 / 2
+        return s
+
+
 class Lexicon:
     def __init__(self, vocab):
         self.freq = dict(vocab)
@@ -110,6 +161,12 @@ class Lexicon:
             c = to_consonant_keys(w)
             self.by_len[len(c)][c].append((w, f))
         self._idx = {}
+        self._nv = {}
+
+    def _nv_of(self, w):
+        if w not in self._nv:
+            self._nv[w] = (right_counts(w), tail_right(w))
+        return self._nv[w]
 
     def strings(self, n):
         """길이 n 자음열 후보 (목록, (m,n) 키 번호+1 배열)."""
@@ -118,9 +175,15 @@ class Lexicon:
             self._idx[n] = (cs, np.array([[KI[ch] + 1 for ch in s] for s in cs]) if cs else np.zeros((0, n), int))
         return self._idx[n]
 
-    def rank_words(self, scorer, obs, lam: float = 0.5, unary: np.ndarray | None = None):
+    def rank_words(self, scorer, obs, lam: float = 0.5, unary: np.ndarray | None = None, freq_within: bool = True,
+                   rhythm=None, ikt=None, tail=None):
         """[(점수, 단어)] 내림차순. scorer: consonant3d.Scorer3D, obs: scorer.observe(...) 결과.
-        unary: 추가 타격별 log 점수 (n,14)(선택)."""
+        unary: 추가 타격별 log 점수 (n,14)(선택).
+        freq_within(기본 True): 빈도를 '같은 자음열 그룹 안에서만' 쓴다 — 그룹 최대 빈도를 빼므로 각 그룹의 1위 단어는
+          기하 점수(ll)만으로 다른 그룹과 겨루고, 빈도는 그룹 안 순서만 정한다(자음열 간 빈도 편향 제거).
+          False면 종전처럼 ll + λ·log f (흔한 단어가 다른 자음열의 정답을 누를 수 있음).
+        rhythm/ikt/tail: 주면 타이밍 로그우도(Rhythm.loglik)를 더한다. ikt=track.ikt, tail=track.tail. 자음열이 같아도
+          받침 위치(ikt)·끝 모음 유무(tail)가 다른 단어를 가른다(눈/누나)."""
         n = obs.n
         cs, idx = self.strings(n)
         if not cs:
@@ -128,6 +191,15 @@ class Lexicon:
         ll = scorer.score_strings(obs, idx)
         if unary is not None:
             ll = ll + unary[np.arange(n)[None, :], idx - 1].sum(1)
-        out = [(ll[i] + lam * np.log(f), w) for i, s in enumerate(cs) for w, f in self.by_len[n][s]]
+        out = []
+        for i, s in enumerate(cs):
+            grp = self.by_len[n][s]
+            base = lam * np.log(max(f for _, f in grp)) if freq_within else 0.0
+            for w, f in grp:
+                sc = ll[i] + lam * np.log(f) - base
+                if rhythm is not None:
+                    nv, nvt = self._nv_of(w)
+                    sc += rhythm.loglik(nv, nvt, ikt, tail)
+                out.append((sc, w))
         out.sort(reverse=True)
         return out
