@@ -280,6 +280,33 @@ def fit_alignment(tracks, scorer: Scorer3D | None = None, lm=None, gamma: float 
     return al
 
 
+# 자음 키 블록의 테두리(바깥 둘레)와 네 모서리. 배열은 모든 노트북 공통이므로 이 키들이 키보드 틀을 정한다.
+#   q w e r t      ㅂㅈㄷㄱㅅ   (윗줄 = 테두리)
+#   a s d f g      ㅁㄴㅇㄹㅎ   (a=ㅁ 왼끝, g=ㅎ 오른끝만 테두리; s d f 는 안쪽)
+#   z x c v        ㅋㅌㅊㅍ     (아랫줄 = 테두리)
+CORNER_KEYS = tuple("qtzv")                    # ㅂ(왼위) ㅅ(오위) ㅋ(왼아래) ㅍ(오아래) — 가장 멀어 회전·배율을 가장 잘 잡음
+BORDER_KEYS = tuple("qwertagzxcv")             # 바깥 둘레 11키
+
+
+def fit_from_border(cal_tracks, which: str = "corners", flips=(1.0, -1.0), sigma_yaw=np.radians(10)) -> Alignment:
+    """테두리 보정: 정답을 아는 테두리(또는 모서리) 자음 타격으로 θ·flip·s 를 바로 구한다(fit_from_taps 특수화).
+    which: 'corners'(ㅂㅅㅋㅍ 4키, 기본) | 'border'(바깥 둘레 11키) | 'all'(14키).
+    cal_tracks: track.truth 가 있는 F→키 타격 목록(개별 키 단계 또는 전용 보정 입력)."""
+    keys = {"corners": CORNER_KEYS, "border": BORDER_KEYS}.get(which)
+    use = [t for t in cal_tracks if t.truth] if keys is None else \
+          [t for t in cal_tracks if t.truth and all(c in keys for c in t.truth)]
+    return fit_from_taps(use, sigma_yaw=sigma_yaw, flips=flips)
+
+
+def fit_alignment_border(cont_tracks, cal_tracks, scorer=None, lm=None, prior=None, gamma: float = 0.5,
+                         which: str = "corners", flips=(1.0, -1.0)) -> Alignment:
+    """결합 보정(권장): 테두리 자음으로 손잡이(flip)·배율(s)을 안정적으로 잡고, 회전각 θ 는 실제 연속 타이핑으로
+    EM이 미세조정한다. 테두리 단독의 '보정 자세 ≠ 타이핑 자세' 문제를 피하면서 약한 세션을 끌어올린다(S02·S03 실측 향상).
+    cal_tracks: 테두리 자음 보정 타격(정답 라벨), cont_tracks: 그 세션의 연속 타이핑 타격."""
+    b = fit_from_border(cal_tracks, which, flips=flips)
+    return fit_alignment(cont_tracks, scorer, lm=lm, gamma=gamma, prior=prior, flips=(b.flip,), scale=b.scale)
+
+
 def fit_from_taps(tracks, sigma_yaw: float = np.radians(10), flips=(1.0, -1.0)) -> Alignment:
     """탭 캘리브레이션: 정답 키를 아는 몇 번의 F→키 타격(track.truth)으로 θ, flip, s 를 바로 구한다."""
     from .keymap3d import Keyboard3D

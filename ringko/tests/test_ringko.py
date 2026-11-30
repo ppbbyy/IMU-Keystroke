@@ -571,6 +571,26 @@ def test_timing_rhythm():
     assert Rhythm(0.5).loglik([0, 0], 0, np.array([0.36]), None) > Rhythm(0.5).loglik([0, 1], 0, np.array([0.36]), None)
 
 
+def test_border_calibration():
+    """테두리(모서리) 자음 보정: 정답 키로 손잡이·배율·회전을 잡고, EM과 결합해도 동작한다."""
+    from ringko.align3d import CORNER_KEYS, fit_alignment_border, fit_from_border
+    from ringko.consonant3d import Scorer3D
+    assert CORNER_KEYS == ("q", "t", "z", "v")                           # ㅂ ㅅ ㅋ ㅍ (네 모서리)
+    yaw = np.radians(95.0)
+    R2 = np.array([[np.cos(yaw), -np.sin(yaw)], [np.sin(yaw), np.cos(yaw)]]) @ np.diag([1.0, -1.0])  # 회전 + 거울
+    # 모서리 보정 타격: 자음이 모서리 키 하나인 단어(비=ㅂ, 시=ㅅ, 키=ㅋ, 피=ㅍ)
+    cal = _tracks_from_layout(["비", "시", "키", "피"] * 3, R2, 0.95, noise=1.0, seed=1)
+    assert all(t.truth in CORNER_KEYS for t in cal)
+    al = fit_from_border(cal, "corners")
+    assert al.flip == -1.0 and abs(np.degrees(np.angle(np.exp(1j * (al.theta - yaw))))) < 10
+    assert abs(al.scale - 0.95) < 0.15
+    # 결합: 테두리로 flip·scale, 연속 타이핑으로 θ. 보정은 그대로 쓰되 오류 없이 돌고 flip 유지
+    words = ["사람", "한국", "학교", "나라", "가게", "바다", "다리", "기도", "마음", "시간"]
+    cont = _tracks_from_layout(words * 2, R2, 0.95, noise=1.5, seed=2)
+    hy = fit_alignment_border(cont, cal, Scorer3D(), which="corners")
+    assert hy.flip == -1.0 and abs(hy.scale - 0.95) < 0.2
+
+
 def test_unwrap_and_gaps():
     u = Unwrapper()
     out = [u(t) for t in [(1 << 32) - 10, (1 << 32) - 2, 5, 100]]

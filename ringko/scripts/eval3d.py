@@ -6,7 +6,8 @@
 옵션
   --strikes keylog|imu|imu+refine   타격 시각: 키 로그(오라클) / 기존 Stage 2 검출 / 검출 + 닫힘 보정(기본)
   --mode sector|box|shell           허용 영역: 극좌표(거리+방향, 기본) / 직교 상자 / 거리 구간만
-  --align em|none|taps              정렬: 라벨 없는 EM(기본) / 없음 / 탭 캘리브레이션(--taps)
+  --align em|none|taps|border       정렬: EM(기본) / 없음 / 탭 / border(테두리 자음→EM 결합, 개별키 단계 필요)
+  --border-which corners|border|all 테두리 보정에 쓸 키(기본 모서리 ㅂㅅㅋㅍ 4키)
   --taps N                          같은 세션 개별 키 단계의 F→키 시도를 키별 N개(g,d,r,c,v,t,e,s) 써서 정렬
   --causal K                        앞 K단어만으로 정렬(라벨 없음)하고 나머지 단어로 평가(실시간 사용 흉내)
   --closure variance|linear|none, --no-plane    추적 설정(비교용)
@@ -30,7 +31,7 @@ from pathlib import Path
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from ringko.align3d import consonant_prior, fit_from_taps  # noqa: E402
+from ringko.align3d import CORNER_KEYS, consonant_prior, fit_alignment_border, fit_from_taps  # noqa: E402
 from ringko.consonant3d import Scorer3D  # noqa: E402
 from ringko.dataset import load_session  # noqa: E402
 from ringko.decode import ConsonantLM, Lexicon  # noqa: E402
@@ -109,7 +110,8 @@ def main():
     ap.add_argument("sessions", nargs="+")
     ap.add_argument("--strikes", default="imu+refine", choices=["keylog", "imu", "imu+refine"])
     ap.add_argument("--mode", default="sector", choices=["sector", "box", "shell"])
-    ap.add_argument("--align", default="em", choices=["em", "none", "taps"])
+    ap.add_argument("--align", default="em", choices=["em", "none", "taps", "border"])
+    ap.add_argument("--border-which", default="corners", choices=["corners", "border", "all"])
     ap.add_argument("--taps", type=int, default=1)
     ap.add_argument("--causal", type=int, default=0)
     ap.add_argument("--closure", default="variance", choices=["variance", "linear", "none"])
@@ -151,6 +153,21 @@ def main():
         strikes, src = get_strikes(sd, a.strikes)
         t_det = time.time() - t0
         al, cal_note, skip = None, "", set()
+        if a.align == "border":
+            from ringko.align3d import choose_gyro_sign as _cgs
+            if not (sd.trials.phase == "isolated").any():
+                print(f"\n{Path(d).name}: 개별 키 단계가 없어 테두리 보정 불가 — 건너뜀")
+                continue
+            g = _cgs(sd, strikes=strikes, source=src)["sign"] if a.gyro == "auto" else None
+            tp = TrackParams(closure=a.closure, plane=not a.no_plane, gyro_sign=g)
+            t1 = time.time()
+            iso, _ = track_session(sd, strikes_from_keylog(sd, "isolated"), "isolated", tp)
+            keys = {"corners": CORNER_KEYS, "border": tuple("qwertagzxcv")}.get(a.border_which)
+            cal = [w for w in iso if w.truth and (keys is None or all(c in keys for c in w.truth))][: (a.taps * 14 if keys is None else a.taps * len(keys))]
+            cont, _ = track_session(sd, strikes, "continuous", tp, source=src)
+            al = fit_alignment_border([t for t in cont if np.isfinite(t.P).all()], cal, cfg.scorer, lm=lm,
+                                      prior=prior, which=a.border_which, flips=flips)
+            cal_note = f"테두리 보정 {a.border_which}({len(cal)}타) → EM θ 미세조정 · 정렬 계산 {time.time() - t1:.1f}s"
         if a.align == "taps" or a.causal:
             from ringko.align3d import choose_gyro_sign, fit_alignment
             g = choose_gyro_sign(sd, strikes=strikes, source=src)["sign"] if a.gyro == "auto" else None

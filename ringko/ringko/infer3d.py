@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .align3d import choose_gyro_sign, fit_alignment, fit_from_taps
+from .align3d import choose_gyro_sign, fit_alignment, fit_alignment_border, fit_from_taps
 from .consonant3d import Alignment, Scorer3D, chain_marginals
 from .keymap3d import KEYS
 from .track3d import TrackParams, WordTrack, strikes_from_detection, strikes_from_keylog, track_session
@@ -25,7 +25,8 @@ from .track3d import TrackParams, WordTrack, strikes_from_detection, strikes_fro
 class Infer3DConfig:
     strikes: str = "imu+refine"     # imu | imu+refine | keylog(오라클, 평가용)
     gyro_sign: str = "auto"         # auto(라벨 없이 추정) | default(frames.GYRO_SIGN)
-    alignment: str = "em"           # em(라벨 없음) | none(거리만, shell 모드 권장) | taps(track 정답 몇 개 필요)
+    alignment: str = "em"           # em(라벨 없음) | border(테두리 자음→EM 결합, taps 필요) | none | taps
+    border_which: str = "corners"   # border 모드에서 쓸 보정 키: corners | border | all
     flips: tuple = (1.0, -1.0)      # 손잡이 후보. 센서 축 손잡이를 알면 하나만
     gamma: float = 0.5              # 자음 트라이그램(사전) 가중 — 사전 없이 낸 자음 후보에 쓰임
     lam: float = 0.5                # 단어 빈도 가중
@@ -90,6 +91,9 @@ def infer_session(sd, lexicon=None, lm=None, prior=None, cfg: Infer3DConfig | No
         # align_filter(track) -> bool: 정렬 추정에 쓸 단어만 고른다(자유 입력에서 단어가 아닌 움직임 제외)
         use = [t for t in tracks if align_filter(t)] if align_filter is not None else tracks
         al = fit_alignment(use or tracks, sc, lm=lm, gamma=cfg.gamma, flips=cfg.flips, prior=prior)
+    elif cfg.alignment == "border":
+        al = fit_alignment_border(use or tracks, taps or [], sc, lm=lm, prior=prior, gamma=cfg.gamma,
+                                  which=cfg.border_which, flips=cfg.flips)
     elif cfg.alignment == "taps":
         al = fit_from_taps(taps or [], flips=cfg.flips)
     else:
